@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mouse Fishing Game - Catch the Fish</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #001133;
+            cursor: crosshair;
+            font-family: Arial, sans-serif;
+        }
+        canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+        }
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: white;
+            font-size: 18px;
+            z-index: 100;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 15px;
+            border-radius: 8px;
+            backdrop-filter: blur(10px);
+        }
+
+        .countdown {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            color: #00ff88;
+            font-size: 24px;
+            font-weight: bold;
+            z-index: 100;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 10px 20px;
+            border-radius: 25px;
+            backdrop-filter: blur(10px);
+        }
+    </style>
+</head>
+<body>
+    <canvas id="canvas"></canvas>
+    
+    <div id="ui">
+        <div>🎣 Fish Caught: <span id="fishCount">0</span></div>
+        <div>🌊 Best Streak: <span id="bestStreak">0</span></div>
+        <div>📍 Current Streak: <span id="currentStreak">0</span></div>
+    </div>
+    
+
+    
+    <div id="countdown" class="countdown" style="display: none;">
+        Fishing in: <span id="countdownNumber">2.0</span>s
+    </div>
+
+    <script>
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        
+        // Game state
+        let gameStarted = true;
+        let fishCaught = 0;
+        let currentStreak = 0;
+        let bestStreak = 0;
+        
+        // Tile settings
+        const TILE_SIZE = 20;
+        const TILE_GAP = 2;
+        
+        // Grid to store tile states
+        let grid = [];
+        let cols, rows;
+        
+        // Mouse tracking for stillness
+        let lastMouseX = 0;
+        let lastMouseY = 0;
+        let mouseStillTime = 0;
+        let isMouseStill = false;
+        let stillnessStartTime = 0;
+        const STILLNESS_REQUIRED = 2000; // 2 seconds in milliseconds
+        const STILLNESS_THRESHOLD = 3; // pixels - how much movement is allowed
+        
+        // Countdown display
+        let showCountdown = false;
+        let countdownValue = 0;
+        
+        // Animation variables
+        let lastTime = 0;
+        
+        // Blue water color
+        const WATER_COLOR = { r: 30, g: 144, b: 255 }; // Dodger blue
+        const FISH_COLOR = { r: 255, g: 69, b: 0 }; // Red-orange
+        
+        // Set canvas size and initialize grid
+        function resizeCanvas() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+            
+            // Calculate grid dimensions
+            cols = Math.ceil(canvas.width / (TILE_SIZE + TILE_GAP));
+            rows = Math.ceil(canvas.height / (TILE_SIZE + TILE_GAP));
+            
+            // Initialize grid with blue water tiles
+            grid = [];
+            for (let y = 0; y < rows; y++) {
+                grid[y] = [];
+                for (let x = 0; x < cols; x++) {
+                    grid[y][x] = {
+                        color: { ...WATER_COLOR },
+                        flipping: false,
+                        flipProgress: 0,
+                        targetColor: null,
+                        isFish: false,
+                        fishTimer: 0,
+                        rippleEffect: 0
+                    };
+                }
+            }
+            
+            drawGrid();
+        }
+        
+        resizeCanvas();
+        window.addEventListener('resize', resizeCanvas);
+        
+        // Function to draw a single tile with effects
+        function drawTile(x, y, tile) {
+            const pixelX = x * (TILE_SIZE + TILE_GAP);
+            const pixelY = y * (TILE_SIZE + TILE_GAP);
+            
+            ctx.save();
+            ctx.translate(pixelX + TILE_SIZE / 2, pixelY + TILE_SIZE / 2);
+            
+            // Apply ripple effect if present
+            if (tile.rippleEffect > 0) {
+                const rippleScale = 1 + (tile.rippleEffect * 0.1);
+                ctx.scale(rippleScale, rippleScale);
+                tile.rippleEffect -= 0.02;
+                if (tile.rippleEffect < 0) tile.rippleEffect = 0;
+            }
+            
+            if (tile.flipping) {
+                // Create flip effect by scaling horizontally
+                const scale = Math.abs(Math.cos(tile.flipProgress * Math.PI));
+                ctx.scale(scale, 1);
+                
+                // Choose color based on flip progress
+                let color;
+                if (tile.flipProgress < 0.5) {
+                    color = tile.color;
+                } else {
+                    color = tile.targetColor;
+                }
+                
+                ctx.fillStyle = `rgb(${color.r}, ${color.g}, ${color.b})`;
+            } else {
+                // Add subtle shimmer to water tiles
+                const shimmer = Math.sin(Date.now() * 0.003 + x * 0.1 + y * 0.1) * 0.1;
+                const adjustedColor = {
+                    r: Math.min(255, Math.max(0, tile.color.r + shimmer * 30)),
+                    g: Math.min(255, Math.max(0, tile.color.g + shimmer * 30)),
+                    b: Math.min(255, Math.max(0, tile.color.b + shimmer * 30))
+                };
+                ctx.fillStyle = `rgb(${adjustedColor.r}, ${adjustedColor.g}, ${adjustedColor.b})`;
+            }
+            
+            // Draw tile with rounded corners
+            const radius = 3;
+            ctx.beginPath();
+            ctx.roundRect(-TILE_SIZE / 2, -TILE_SIZE / 2, TILE_SIZE, TILE_SIZE, radius);
+            ctx.fill();
+            
+            // Add subtle border with water-like effect
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+            ctx.lineWidth = 0.5;
+            ctx.stroke();
+            
+            // If it's a fish tile, add a subtle glow
+            if (tile.isFish) {
+                ctx.shadowColor = '#ff4500';
+                ctx.shadowBlur = 10;
+                ctx.shadowOffsetX = 0;
+                ctx.shadowOffsetY = 0;
+                
+                // Draw fish symbol
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
+                ctx.font = '12px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText('🐟', 0, 4);
+            }
+            
+            ctx.restore();
+        }
+        
+        // Function to draw the entire grid
+        function drawGrid() {
+            // Ocean background
+            ctx.fillStyle = '#001133';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            
+            for (let y = 0; y < rows; y++) {
+                for (let x = 0; x < cols; x++) {
+                    drawTile(x, y, grid[y][x]);
+                }
+            }
+        }
+        
+        // Function to catch a fish at mouse position
+        function catchFish(mouseX, mouseY) {
+            const centerTileX = Math.floor(mouseX / (TILE_SIZE + TILE_GAP));
+            const centerTileY = Math.floor(mouseY / (TILE_SIZE + TILE_GAP));
+            
+            // Check bounds
+            if (centerTileX >= 0 && centerTileX < cols && centerTileY >= 0 && centerTileY < rows) {
+                const tile = grid[centerTileY][centerTileX];
+                
+                if (!tile.flipping && !tile.isFish) {
+                    // Catch the fish!
+                    tile.flipping = true;
+                    tile.flipProgress = 0;
+                    tile.targetColor = { ...FISH_COLOR };
+                    tile.isFish = true;
+                    
+                    // Add ripple effect to surrounding tiles
+                    for (let dy = -2; dy <= 2; dy++) {
+                        for (let dx = -2; dx <= 2; dx++) {
+                            const tileX = centerTileX + dx;
+                            const tileY = centerTileY + dy;
+                            
+                            if (tileX >= 0 && tileX < cols && tileY >= 0 && tileY < rows) {
+                                const distance = Math.sqrt(dx * dx + dy * dy);
+                                if (distance <= 2) {
+                                    grid[tileY][tileX].rippleEffect = Math.max(0.5, 1 - distance * 0.3);
+                                }
+                            }
+                        }
+                    }
+                    
+                    // Update game state
+                    fishCaught++;
+                    currentStreak++;
+                    if (currentStreak > bestStreak) {
+                        bestStreak = currentStreak;
+                    }
+                    
+                    // Update UI
+                    document.getElementById('fishCount').textContent = fishCaught;
+                    document.getElementById('currentStreak').textContent = currentStreak;
+                    document.getElementById('bestStreak').textContent = bestStreak;
+                    
+                    // Fish disappears after 3 seconds
+                    setTimeout(() => {
+                        if (tile.isFish) {
+                            tile.flipping = true;
+                            tile.flipProgress = 0;
+                            tile.targetColor = { ...WATER_COLOR };
+                            tile.isFish = false;
+                        }
+                    }, 3000);
+                }
+            }
+        }
+        
+        // Function to reset streak on movement
+        function resetStreak() {
+            if (currentStreak > 0) {
+                currentStreak = 0;
+                document.getElementById('currentStreak').textContent = currentStreak;
+            }
+        }
+        
+        // Animation loop
+        function animate(currentTime) {
+            if (!lastTime) lastTime = currentTime;
+            const deltaTime = currentTime - lastTime;
+            lastTime = currentTime;
+            
+            let needsRedraw = false;
+            
+            // Update flip animations
+            for (let y = 0; y < rows; y++) {
+                for (let x = 0; x < cols; x++) {
+                    const tile = grid[y][x];
+                    
+                    if (tile.flipping) {
+                        tile.flipProgress += 0.08;
+                        needsRedraw = true;
+                        
+                        if (tile.flipProgress >= 1) {
+                            tile.flipping = false;
+                            tile.color = tile.targetColor;
+                            tile.targetColor = null;
+                        }
+                    }
+                    
+                    // Check for ripple effects
+                    if (tile.rippleEffect > 0) {
+                        needsRedraw = true;
+                    }
+                }
+            }
+            
+            // Update countdown display
+            if (showCountdown && isMouseStill) {
+                const elapsed = currentTime - stillnessStartTime;
+                const remaining = Math.max(0, STILLNESS_REQUIRED - elapsed);
+                countdownValue = (remaining / 1000).toFixed(1);
+                document.getElementById('countdownNumber').textContent = countdownValue;
+                
+                if (remaining <= 0) {
+                    showCountdown = false;
+                    document.getElementById('countdown').style.display = 'none';
+                }
+            }
+            
+            // Always redraw for shimmer effect
+            needsRedraw = true;
+            
+            if (needsRedraw) {
+                drawGrid();
+            }
+            
+            requestAnimationFrame(animate);
+        }
+        
+        // Start game
+        function startGame() {
+            gameStarted = true;
+        }
+        
+        // Mouse move handler
+        function handleMouseMove(x, y) {
+            if (!gameStarted) return;
+            
+            const distance = Math.sqrt(Math.pow(x - lastMouseX, 2) + Math.pow(y - lastMouseY, 2));
+            
+            if (distance > STILLNESS_THRESHOLD) {
+                // Mouse moved too much, reset stillness
+                if (isMouseStill) {
+                    resetStreak();
+                }
+                isMouseStill = false;
+                mouseStillTime = 0;
+                stillnessStartTime = Date.now();
+                showCountdown = false;
+                document.getElementById('countdown').style.display = 'none';
+            } else {
+                // Mouse is still
+                if (!isMouseStill) {
+                    isMouseStill = true;
+                    stillnessStartTime = Date.now();
+                    showCountdown = true;
+                    document.getElementById('countdown').style.display = 'block';
+                }
+                
+                // Check if enough time has passed
+                const elapsed = Date.now() - stillnessStartTime;
+                if (elapsed >= STILLNESS_REQUIRED) {
+                    catchFish(x, y);
+                    // Reset stillness timer
+                    isMouseStill = false;
+                    showCountdown = false;
+                    document.getElementById('countdown').style.display = 'none';
+                    stillnessStartTime = Date.now();
+                }
+            }
+            
+            lastMouseX = x;
+            lastMouseY = y;
+        }
+        
+        // Event listeners
+        canvas.addEventListener('mousemove', (e) => {
+            const rect = canvas.getBoundingClientRect();
+            const x = e.clientX - rect.left;
+            const y = e.clientY - rect.top;
+            handleMouseMove(x, y);
+        });
+        
+        canvas.addEventListener('click', (e) => {
+            // Click handler (no longer needed for starting game)
+        });
+        
+        // Touch support for mobile
+        canvas.addEventListener('touchmove', (e) => {
+            e.preventDefault();
+            const touch = e.touches[0];
+            const rect = canvas.getBoundingClientRect();
+            const x = touch.clientX - rect.left;
+            const y = touch.clientY - rect.top;
+            handleMouseMove(x, y);
+        });
+        
+        canvas.addEventListener('touchstart', (e) => {
+            // Touch handler (no longer needed for starting game)
+        });
+        
+        // Start animation loop
+        requestAnimationFrame(animate);
+    </script>
+</body>
+</html>
